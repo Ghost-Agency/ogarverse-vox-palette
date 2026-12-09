@@ -1,0 +1,30 @@
+{
+  "name": "vox2ogar",
+  "version": "1.0.0",
+  "description": "Remap MagicaVoxel .vox palettes for OgarVerse: palette slot = material (light 1-8, glass 9-16, metal 17-24, matte 33+). OG and Fidelity conversion modes, slot-map images, iso previews, Finder icons.",
+  "type": "module",
+  "bin": {
+    "vox2ogar": "./vox2ogar.mjs"
+  },
+  "files": [
+    "vox2ogar.mjs",
+    "palette-plan.example.json",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT",
+  "keywords": [
+    "ogarverse",
+    "voxel",
+    "magicavoxel",
+    "vox",
+    "palette"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Ghost-Agency/ogarverse-vox-palette"
+  }
+}

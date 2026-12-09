@@ -1,0 +1,7 @@
+{
+  "metalMin": 96,
+  "greyTolerance": 4,
+  "metalColors": ["#606060", "#8b8b8b", "#b3b3b3", "#e7e7e7"],
+  "lightColors": ["#00ffff", "#ffcc33"],
+  "glassColors": ["#88ccff"]
+}

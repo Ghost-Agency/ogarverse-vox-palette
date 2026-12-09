@@ -1,0 +1,185 @@
+# vox2ogar — palette converter + previewer for OgarVerse
+
+A single-file, zero-dependency Node script that fixes the most common
+problem when bringing MagicaVoxel `.vox` files into OgarVerse:
+**the palette decides the material.**
+
+In OgarVerse a voxel's material is chosen by its palette **slot number**,
+not by MagicaVoxel's material settings:
+
+| Slots    | Material  | In the world                          |
+| -------- | --------- | ------------------------------------- |
+| 0        | empty     | no voxel                              |
+| 1–8      | Light     | glows, lights ~5 m around it          |
+| 9–16     | Glass     | tinted, see-through                   |
+| 17–24    | Metal     | reflects the sky                      |
+| 25–32    | reserved  | matte for now — the tool never uses   |
+| 33–255   | Matte     | ordinary surface                      |
+
+A model made without that convention imports with the wrong materials —
+or worse, its colours land on light/glass slots and glow when they
+shouldn't. `vox2ogar` rewrites the palette and every voxel's colour index
+so each colour lands on the right material slot. **The colour itself is
+preserved** — only the slot positions change.
+
+## How to use it
+
+You need **Node.js 18+**. No npm install, no build, no dependencies —
+it's one file.
+
+```bash
+# clone this repo, or just download vox2ogar.mjs
+git clone https://github.com/Ghost-Agency/ogarverse-vox-palette
+cd ogarverse-vox-palette
+
+node vox2ogar.mjs inspect  mymodel.vox
+node vox2ogar.mjs convert  mymodel.vox -o mymodel.ogar.vox
+node vox2ogar.mjs preview  mymodel.ogar.vox -o after.png
+```
+
+Or install it as a command:
+
+```bash
+npm install -g .
+vox2ogar inspect mymodel.vox        # same thing, no `node` prefix
+```
+
+## Commands
+
+### inspect — see what your palette will become
+
+```bash
+node vox2ogar.mjs inspect sculpture.vox
+```
+
+Lists every used palette slot, its colour, and the material class it will
+get — before you convert anything.
+
+`--palette-png` also writes a slot-map image: a 16×16 grid where each
+square is a palette slot, **bright = used by the model, dim = unused,
+hatched = reserved (25–32)**. Slot numbers and L/G/M material marks are
+drawn on the used cells — the fastest way to see where your colours land.
+
+```bash
+node vox2ogar.mjs inspect in.vox --palette-png slots.png
+```
+
+### convert — rewrite the file
+
+```bash
+node vox2ogar.mjs convert sculpture.vox -o sculpture.ogar.vox --og
+```
+
+Writes a new `.vox` with:
+
+- light colours on slots 1–8, glass on 9–16, metal on 17–24, matte on 33+
+- every voxel's colour index remapped to its new slot
+- the **IMAP** (palette rearrangement) folded in, so what MagicaVoxel
+  showed you is what gets converted
+- **everything else untouched** — models, transforms, layers and
+  animations pass through byte-identical (multi-model scenes keep their
+  layout)
+
+The printed report tells you how many colours became light/glass/metal/
+matte, which slots are used, and how many voxels changed colour (e.g.
+excess metal shades consolidated into the 8 metal slots).
+
+### preview — see it without opening MagicaVoxel
+
+```bash
+node vox2ogar.mjs preview sculpture.vox -o before.png
+node vox2ogar.mjs preview sculpture.ogar.vox -o after.png
+```
+
+Renders a simple isometric PNG (flat-shaded, three faces). Useful for a
+quick before/after check — it's not a substitute for the importer's
+real-materials view, but it shows geometry and colour at a glance.
+
+On macOS, `--icon` also stamps the render as the file's Finder icon —
+the closest thing to QuickLook for `.vox` without installing anything:
+
+```bash
+node vox2ogar.mjs preview sculpture.ogar.vox --icon
+```
+
+## The two modes: OG and Fidelity
+
+**`--og`** (default) — strict classification. Near-grey colours bright
+enough to read as chrome are guessed as **metal** even without a plan.
+Best when the model was authored loosely and you want the tool to find
+the shiny bits itself. No flag needed, but `--og` makes intent explicit.
+
+**`--fidelity`** — conservative. Only *declared* materials get reserved
+slots: colours listed in the plan, or MagicaVoxel MATL types with
+`--auto-materials`. Everything else compresses to matte slots **in the
+model's original palette order** — unused entries dropped, the artist's
+arrangement kept. Best for carefully authored models where colour
+fidelity matters more than material inference.
+
+```bash
+node vox2ogar.mjs convert in.vox -o out.vox --fidelity
+```
+
+## Choosing materials — the plan file
+
+- **light** / **glass**: only colours you list in a plan (safe default —
+  nothing glows or turns transparent by surprise)
+- **metal**: plan colours, MATL `_metal` (with `--auto-materials`), or —
+  in OG mode only — near-greys above `metalMin` within `greyTolerance`
+- everything else: **matte**
+
+```bash
+node vox2ogar.mjs convert in.vox -o out.vox --plan plan.json
+```
+
+```json
+{
+  "metalMin": 96,
+  "greyTolerance": 4,
+  "metalColors": ["#707070", "#a9a9a9", "#e2e2e2"],
+  "lightColors": ["#00ffff", "#ffcc33"],
+  "glassColors": ["#88ccff"]
+}
+```
+
+- `metalColors` / `lightColors` / `glassColors`: exact hex colours to
+  place on those material slots, in order (max 8 each)
+- `metalMin`: a grey is metal only if its darkest channel ≥ this
+- `greyTolerance`: a colour counts as "grey" if max−min channel ≤ this
+
+## All flags
+
+| Flag | Effect |
+| --- | --- |
+| `--og` | strict mode (default): near-grey bright colours guessed as metal |
+| `--fidelity` | conservative mode: only declared materials get reserved slots; mattes compress in original palette order |
+| `--matte-only` | every colour becomes matte (slots 33+) — use for assets that must not glow or reflect |
+| `--auto-materials` | also honour MagicaVoxel MATL types: `_emit` → light, `_glass` → glass, `_metal` → metal |
+| `--merge-matte N` | if more than 223 matte colours are used, merge the least-used colours into their nearest survivors until the list fits |
+| `--palette-png` | (inspect) write a palette slot-map PNG — bright used cells, dim unused, hatched reserved zone |
+| `--icon` | (preview) stamp the render as the .vox file's Finder icon, macOS only |
+
+## Typical workflow
+
+```bash
+node vox2ogar.mjs inspect  in.vox --palette-png slots.png  # what will happen?
+node vox2ogar.mjs convert  in.vox -o out.vox --og          # do it
+node vox2ogar.mjs preview  out.vox -o after.png            # sanity check
+```
+
+Then drop `out.vox` on the OgarVerse importer (step 2 for a structure,
+or in `objects/` with the manifest for a placed object) and check it by
+day and by night — lights and metal are where the difference shows.
+
+## Known limits
+
+- Colour list limits are hard: >8 light, >8 glass, or >223 matte colours
+  need a plan adjustment or `--merge-matte`. Excess metal shades are
+  consolidated automatically.
+- `preview` ignores scene-graph transforms — multi-model files render
+  stacked at their origins. It's for checking a model, not a layout.
+- Slots 25–32 are reserved by OgarVerse and left empty on purpose.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
