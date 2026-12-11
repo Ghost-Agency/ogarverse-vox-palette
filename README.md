@@ -135,9 +135,11 @@ fidelity matters more than material inference.
 **`--fidelity+`** — fidelity compression, plus the material rows you
 didn't use get filled with the **OgarVerse default palette**: stock
 light/glass/metal colours on slots 1–24 and the reserved grey ramp on
-25–32. The model's own colours still land entirely on matte — but the
-converted file carries working emitter, glass and metal colours ready to
-paint with in MagicaVoxel or assign in a plan. Aliases:
+25–32, **with matching MATL material settings** so MagicaVoxel previews
+them as real emit/glass/metal too (material metadata can't live in a
+palette image — it lives in the .vox). The model's own colours still
+land entirely on matte — but the converted file carries working emitter,
+glass and metal colours ready to paint with. Aliases:
 `--fidelity-plus`, `--og-materials`.
 
 ```bash

@@ -111,6 +111,32 @@ const OG_RESERVED = Array.from({ length: 8 }, (_, i) => {
   return [v, v, v];
 });
 
+// MagicaVoxel MATL dicts matching the stock materials (engine
+// conventionMaterials()) — written for the populated rows in --fidelity+ so
+// the converted .vox previews with the right material settings too.
+const OG_MATLS = {
+  light: { _type: '_emit', _emit: '1', _flux: '2', _ldr: '0' },
+  glass: { _type: '_glass', _alpha: '0.7', _trans: '0.7', _rough: '0.05', _ior: '0.3', _ri: '1.3', _d: '0.05' },
+  metal: { _type: '_metal', _metal: '1', _rough: '0.15', _sp: '1', _ior: '0.3', _ri: '1.3', _d: '0.05' },
+};
+const kindOfSlot = s => s <= 8 ? 'light' : s <= 16 ? 'glass' : s <= 24 ? 'metal' : 'matte';
+
+function matlChunk(slot, dict) {
+  const enc = new TextEncoder();
+  const entries = Object.entries(dict).map(([k, v]) => [enc.encode(k), enc.encode(v)]);
+  const len = 8 + entries.reduce((n, [k, v]) => n + 8 + k.length + v.length, 0);
+  const content = new Uint8Array(len);
+  const dv = new DataView(content.buffer);
+  dv.setInt32(0, slot, true);
+  dv.setInt32(4, entries.length, true);
+  let at = 8;
+  for (const [kb, vb] of entries) {
+    dv.setInt32(at, kb.length, true); at += 4; content.set(kb, at); at += kb.length;
+    dv.setInt32(at, vb.length, true); at += 4; content.set(vb, at); at += vb.length;
+  }
+  return { id: 'MATL', content };
+}
+
 // ---------- minimal .vox chunk scanner ------------------------------------
 
 const ascii = (bytes, at) =>
@@ -395,6 +421,7 @@ function convert(inputPath, opts) {
 
   let changed = 0, moved = 0;
   const out = [];
+  const matlSlots = new Set();
   let rgbaWritten = false;
   for (const c of parsed.chunks) {
     if (c.id === 'IMAP') continue; // indices are canonical now
@@ -412,10 +439,15 @@ function convert(inputPath, opts) {
       }
       out.push({ id: c.id, content });
     } else if (c.id === 'MATL') {
-      const content = bytes.slice(c.content, c.content + c.contentLen);
       const idx = parsed.view.getInt32(c.content, true);
+      const slot = combined[idx];
+      // drop MATLs for palette entries no voxel uses (they remap to slot 0,
+      // which is out of range) and duplicates created by colour merges.
+      if (!slot || matlSlots.has(slot)) continue;
+      const content = bytes.slice(c.content, c.content + c.contentLen);
       const view = new DataView(content.buffer, content.byteOffset, content.byteLength);
-      view.setInt32(0, combined[idx], true);
+      view.setInt32(0, slot, true);
+      matlSlots.add(slot);
       out.push({ id: c.id, content });
     } else if (c.id === 'RGBA') {
       rgbaWritten = true;
@@ -430,6 +462,18 @@ function convert(inputPath, opts) {
     const content = new Uint8Array(1024);
     content.set(target.subarray(4, 1024), 0);
     out.push({ id: 'RGBA', content });
+  }
+
+  // fidelity+: populated material slots get stock MATL dicts so MagicaVoxel
+  // previews them as emit/glass/metal and a later --auto-materials pass
+  // still recognises them.
+  let matlAdded = 0;
+  if (opts.fidelityPlus) {
+    for (let slot = 1; slot <= 24; slot++) {
+      if (matlSlots.has(slot) || !populated.has(slot)) continue;
+      out.push(matlChunk(slot, OG_MATLS[kindOfSlot(slot)]));
+      matlAdded++;
+    }
   }
 
   // reassemble: VOX header + MAIN with empty content
@@ -463,6 +507,7 @@ function convert(inputPath, opts) {
   };
   if (opts.fidelityPlus)
     report.slotsPopulated = [...populated].filter(s => s >= 1 && s <= 32);
+  if (matlAdded) report.matlChunksAdded = matlAdded;
   return { file, report, target, populated };
 }
 
