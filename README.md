@@ -80,6 +80,10 @@ Writes a new `.vox` with:
   animations pass through byte-identical (multi-model scenes keep their
   layout)
 
+Every convert also writes `<out>.palette.png` — the annotated slot map of
+the **resulting** palette (bright = used by voxels, dimmed = populated,
+hatched = reserved), so you can verify the layout without re-inspecting.
+
 The printed report tells you how many colours became light/glass/metal/
 matte, which slots are used, and how many voxels changed colour (e.g.
 excess metal shades consolidated into the 8 metal slots).
@@ -102,7 +106,19 @@ the closest thing to QuickLook for `.vox` without installing anything:
 node vox2ogar.mjs preview sculpture.ogar.vox --icon
 ```
 
-## The two modes: OG and Fidelity
+### palette — export the palette for MagicaVoxel
+
+```bash
+node vox2ogar.mjs palette sculpture.ogar.vox -o sculpture.mvpal.png
+```
+
+Writes a **256×1 PNG** where pixel *i* is colour index *i+1* (the same
+order MagicaVoxel stores in the RGBA chunk). Import it in MagicaVoxel's
+palette panel to load the converted palette onto a template — the
+workflow for pasting a converted model into a structure template that
+already has the OgarVerse palette, without losing slot positions.
+
+## The three modes: OG, Fidelity, Fidelity+
 
 **`--og`** (default) — strict classification. Near-grey colours bright
 enough to read as chrome are guessed as **metal** even without a plan.
@@ -116,8 +132,16 @@ model's original palette order** — unused entries dropped, the artist's
 arrangement kept. Best for carefully authored models where colour
 fidelity matters more than material inference.
 
+**`--fidelity+`** — fidelity compression, plus the material rows you
+didn't use get filled with the **OgarVerse default palette**: stock
+light/glass/metal colours on slots 1–24 and the reserved grey ramp on
+25–32. The model's own colours still land entirely on matte — but the
+converted file carries working emitter, glass and metal colours ready to
+paint with in MagicaVoxel or assign in a plan. Aliases:
+`--fidelity-plus`, `--og-materials`.
+
 ```bash
-node vox2ogar.mjs convert in.vox -o out.vox --fidelity
+node vox2ogar.mjs convert in.vox -o out.vox --fidelity+
 ```
 
 ## Choosing materials — the plan file
@@ -153,6 +177,7 @@ node vox2ogar.mjs convert in.vox -o out.vox --plan plan.json
 | --- | --- |
 | `--og` | strict mode (default): near-grey bright colours guessed as metal |
 | `--fidelity` | conservative mode: only declared materials get reserved slots; mattes compress in original palette order |
+| `--fidelity+` | fidelity mode + unused slots 1–32 filled with the OgarVerse default palette (stock light/glass/metal/reserved colours) |
 | `--matte-only` | every colour becomes matte (slots 33+) — use for assets that must not glow or reflect |
 | `--auto-materials` | also honour MagicaVoxel MATL types: `_emit` → light, `_glass` → glass, `_metal` → metal |
 | `--merge-matte N` | if more than 223 matte colours are used, merge the least-used colours into their nearest survivors until the list fits |
@@ -163,8 +188,9 @@ node vox2ogar.mjs convert in.vox -o out.vox --plan plan.json
 
 ```bash
 node vox2ogar.mjs inspect  in.vox --palette-png slots.png  # what will happen?
-node vox2ogar.mjs convert  in.vox -o out.vox --og          # do it
+node vox2ogar.mjs convert  in.vox -o out.vox --fidelity+   # do it (+ out.palette.png)
 node vox2ogar.mjs preview  out.vox -o after.png            # sanity check
+node vox2ogar.mjs palette  out.vox -o out.mvpal.png        # palette for MV import
 ```
 
 Then drop `out.vox` on the OgarVerse importer (step 2 for a structure,

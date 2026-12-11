@@ -19,14 +19,26 @@
 //   node vox2ogar.mjs convert  file.vox [-o out.vox] [--plan plan.json]
 //                            [--matte-only] [--auto-materials]
 //                            [--merge-matte N]
-//   node vox2ogar.mjs preview  file.vox [-o out.png]
+//   node vox2ogar.mjs preview  file.vox [-o out.png] [--icon]
+//   node vox2ogar.mjs palette  file.vox [-o out.png]
 //
 // Modes:
-//   --og        default. strict classification; near-grey bright colours are
-//               guessed as metal.
-//   --fidelity  conservative: only declared materials (plan lists, or MATL
-//               types with --auto-materials) get reserved slots; mattes keep
-//               the model's original palette order.
+//   --og         default. strict classification; near-grey bright colours are
+//                guessed as metal.
+//   --fidelity   conservative: only declared materials (plan lists, or MATL
+//                types with --auto-materials) get reserved slots; mattes keep
+//                the model's original palette order.
+//   --fidelity+  like --fidelity, but also fills the unused material slots
+//                (1-24) and reserved row (25-32) with the OgarVerse default
+//                palette, so the converted model carries working light/glass/
+//                metal colours ready to paint with. Aliases: --fidelity-plus,
+//                --og-materials.
+//
+// convert also writes <out>.palette.png — the annotated slot map of the
+// result (bright = used, dimmed = populated, hatched = reserved 25-32).
+// palette writes a 256x1 MagicaVoxel-importable palette image (pixel i =
+// colour index i+1), for pasting a converted model into a structure template
+// that already has the OgarVerse palette loaded.
 //
 // plan.json (all fields optional):
 //   { "metalMin": 96, "greyTolerance": 4,
@@ -78,6 +90,26 @@ const DEFAULT_PALETTE_HEX = [
   '#000088ff', '#000077ff', '#000055ff', '#000044ff', '#000022ff', '#000011ff', '#eeeeeeff', '#ddddddff',
   '#bbbbbbff', '#aaaaaaff', '#888888ff', '#777777ff', '#555555ff', '#444444ff', '#222222ff', '#111111ff',
 ];
+
+// OgarVerse default material/reserved rows (engine palette.js) — --fidelity+
+// fills the material slots the model doesn't already use with these, so the
+// result carries the world's stock light/glass/metal colours.
+const OG_LIGHTS = [
+  [255, 214, 170], [255, 255, 255], [200, 225, 255], [255, 60, 50],
+  [255, 150, 40], [80, 255, 120], [60, 160, 255], [220, 80, 255],
+];
+const OG_GLASS = [
+  [225, 238, 245], [150, 200, 240], [150, 225, 190], [245, 200, 120],
+  [240, 160, 180], [110, 115, 125], [70, 100, 200], [60, 140, 90],
+];
+const OG_METALS = [
+  [190, 195, 200], [235, 235, 240], [255, 200, 90], [220, 130, 90],
+  [170, 120, 70], [80, 82, 88], [215, 185, 110], [90, 130, 200],
+];
+const OG_RESERVED = Array.from({ length: 8 }, (_, i) => {
+  const v = 170 - i * 12;
+  return [v, v, v];
+});
 
 // ---------- minimal .vox chunk scanner ------------------------------------
 
@@ -216,7 +248,7 @@ function classify(idx, ctx) {
     if (t === '_metal') return 'metal';
   }
   // hard mode only: near-grey bright colours are guessed as metal.
-  // fidelity mode never guesses — undeclared colours stay matte.
+  // fidelity modes never guess — undeclared colours stay matte.
   if (!opts.fidelity) {
     const [r, g, b] = rgbOf(dispPal, idx);
     const lo = Math.min(r, g, b), hi = Math.max(r, g, b);
@@ -329,7 +361,22 @@ function buildTarget(ctx) {
     }
     slotOfUsed[i] = slot;
   }
-  return { target, slotOfUsed, byKind };
+
+  // fidelity+: fill the material/reserved slots no voxel occupies with the
+  // OgarVerse default palette, so the model carries stock light/glass/metal
+  // colours ready to paint with.
+  const populated = new Set(Object.keys(slotOfUsed).map(Number).map(i => slotOfUsed[i]));
+  if (ctx.opts.fidelityPlus) {
+    const rows = [[OG_LIGHTS, 1], [OG_GLASS, 9], [OG_METALS, 17], [OG_RESERVED, 25]];
+    for (const [colours, start] of rows)
+      for (let i = 0; i < 8; i++) {
+        const slot = start + i;
+        if (populated.has(slot)) continue;
+        target.set([...colours[i], 255], slot * 4);
+        populated.add(slot);
+      }
+  }
+  return { target, slotOfUsed, byKind, populated };
 }
 
 // ---------- convert ---------------------------------------------------------
@@ -340,7 +387,7 @@ function convert(inputPath, opts) {
   const plan = { metalMin: 96, greyTolerance: 4, metalColors: [], lightColors: [], glassColors: [],
     ...(opts.plan ? JSON.parse(readFileSync(opts.plan, 'utf8')) : {}) };
   const ctx = { ...parsed, plan, opts };
-  const { target, slotOfUsed, byKind } = buildTarget(ctx);
+  const { target, slotOfUsed, byKind, populated } = buildTarget(ctx);
 
   // stored index -> new slot (through the IMAP rearrangement)
   const combined = new Uint8Array(256);
@@ -414,7 +461,9 @@ function convert(inputPath, opts) {
     voxelsMoved: moved,
     colourChanged: changed,
   };
-  return { file, report };
+  if (opts.fidelityPlus)
+    report.slotsPopulated = [...populated].filter(s => s >= 1 && s <= 32);
+  return { file, report, target, populated };
 }
 
 // ---------- palette grid (slot swatch image) ---------------------------------
@@ -444,10 +493,12 @@ function drawText(img, W, x, y, s, rgb) {
   for (let i = 0; i < s.length; i++) drawGlyph(img, W, x + i * 4, y, s[i], rgb);
 }
 
-// Renders the model's palette as MagicaVoxel shows it (displayed order):
+// Renders a palette as MagicaVoxel shows it (displayed order):
 // rows 0-1 = slots 1-32 (material zones), rows 2-15 = matte 33-255.
-// Used cells get a slot number + class letter; unused cells are dimmed.
-function palettePng(parsed, ctx) {
+// used = slots voxels occupy (bright + slot number + class letter);
+// populated = slots carrying a real colour (55% dim when unused);
+// everything else is 25% dim. kindAt(slot) -> 'light'|'glass'|'metal'|'matte'.
+function slotMapPng({ dispPal, used, populated, kindAt }) {
   const CELL = 30, GAP = 2, COLS = 16, ROWS = 16, ZGAP = 6;
   const W = COLS * (CELL + GAP) + GAP + ZGAP, H = ROWS * (CELL + GAP) + GAP + ZGAP;
   const img = new Uint8Array(W * H * 4);
@@ -459,9 +510,10 @@ function palettePng(parsed, ctx) {
     const row = Math.floor(i / COLS), col = i % COLS;
     const px = GAP + col * (CELL + GAP) + (col >= 8 && row < 2 ? ZGAP : 0);
     const py = GAP + row * (CELL + GAP) + (row >= 2 ? ZGAP : 0);
-    const used = parsed.used.has(slot);
-    const c = rgbOf(parsed.dispPal, slot);
-    const fill = used ? c : [Math.floor(c[0] * 0.25), Math.floor(c[1] * 0.25), Math.floor(c[2] * 0.25)];
+    const isUsed = used.has(slot);
+    const c = rgbOf(dispPal, slot);
+    const dim = isUsed ? 1 : populated && populated.has(slot) ? 0.55 : 0.25;
+    const fill = [Math.floor(c[0] * dim), Math.floor(c[1] * dim), Math.floor(c[2] * dim)];
     // reserved zone 25-32 always hatched dark
     const reserved = slot >= 25 && slot <= 32;
     for (let y = 0; y < CELL; y++)
@@ -470,15 +522,36 @@ function palettePng(parsed, ctx) {
         if (reserved && (x + y) % 4 < 2) { img[o] = 60; img[o + 1] = 40; img[o + 2] = 40; img[o + 3] = 255; }
         else { img[o] = fill[0]; img[o + 1] = fill[1]; img[o + 2] = fill[2]; img[o + 3] = 255; }
       }
-    if (used) {
+    if (isUsed) {
       const light = (c[0] * 299 + c[1] * 587 + c[2] * 114) / 1000 > 128;
       const fg = light ? [10, 10, 10] : [240, 240, 240];
       drawText(img, W, px + 2, py + 2, String(slot), fg);
-      const kind = classify(slot, ctx);
+      const kind = kindAt(slot);
       if (classLetter[kind]) drawText(img, W, px + CELL - 5, py + CELL - 7, classLetter[kind], fg);
     }
   }
   return png(W, H, img);
+}
+
+// Map of the CONVERTED palette: class is decided by slot position, since
+// that is what the OgarVerse world will render.
+function targetSlotMapPng(target, occupied, populated) {
+  return slotMapPng({
+    dispPal: target,
+    used: occupied,
+    populated,
+    kindAt: s => s <= 8 ? 'light' : s <= 16 ? 'glass' : s <= 24 ? 'metal' : 'matte',
+  });
+}
+
+// MagicaVoxel palette image: 256x1, pixel i = colour index i+1 (the RGBA
+// chunk order). Import it in MV's palette panel before pasting a converted
+// model into a template so the slots keep their meaning.
+function paletteStripPng(parsed) {
+  const img = new Uint8Array(256 * 4);
+  for (let i = 0; i < 255; i++)
+    img.set(parsed.dispPal.subarray((i + 1) * 4, (i + 1) * 4 + 4), i * 4);
+  return png(256, 1, img);
 }
 
 // ---------- inspect ---------------------------------------------------------
@@ -648,6 +721,7 @@ function main() {
     else if (a === '--plan') opts.plan = args[++i];
     else if (a === '--matte-only') opts.matteOnly = true;
     else if (a === '--fidelity') opts.fidelity = true;
+    else if (a === '--fidelity+' || a === '--fidelity-plus' || a === '--og-materials') opts.fidelityPlus = true;
     else if (a === '--og') opts.og = true;
     else if (a === '--auto-materials') opts.autoMaterials = true;
     else if (a === '--merge-matte') opts.mergeMatte = Number(args[++i]);
@@ -655,16 +729,19 @@ function main() {
     else if (a === '--palette-png') opts.palettePng = args[i + 1] && !args[i + 1].startsWith('-') ? args[++i] : true;
     else positional.push(a);
   }
-  if (opts.og && opts.fidelity) {
-    console.error('error: --og and --fidelity are the two modes — pick one');
+  if ([opts.og, opts.fidelity, opts.fidelityPlus].filter(Boolean).length > 1) {
+    console.error('error: --og, --fidelity and --fidelity+ are modes — pick one');
     process.exit(1);
   }
+  // fidelity+ shares fidelity's conservative classification and ordering.
+  if (opts.fidelityPlus) opts.fidelity = true;
   const input = positional[0];
-  if (!cmd || !input || !['inspect', 'convert', 'preview'].includes(cmd)) {
+  if (!cmd || !input || !['inspect', 'convert', 'preview', 'palette'].includes(cmd)) {
     console.error(`usage:
-  node vox2ogar.mjs inspect  file.vox [--og|--fidelity] [--plan plan.json] [--matte-only] [--auto-materials] [--palette-png [out.png]]
-  node vox2ogar.mjs convert  file.vox [-o out.vox] [--og|--fidelity] [--plan plan.json] [--matte-only] [--auto-materials] [--merge-matte N]
-  node vox2ogar.mjs preview  file.vox [-o out.png] [--icon]`);
+  node vox2ogar.mjs inspect  file.vox [--og|--fidelity|--fidelity+] [--plan plan.json] [--matte-only] [--auto-materials] [--palette-png [out.png]]
+  node vox2ogar.mjs convert  file.vox [-o out.vox] [--og|--fidelity|--fidelity+] [--plan plan.json] [--matte-only] [--auto-materials] [--merge-matte N]
+  node vox2ogar.mjs preview  file.vox [-o out.png] [--icon]
+  node vox2ogar.mjs palette  file.vox [-o out.png]   # 256x1 MagicaVoxel palette image`);
     process.exit(1);
   }
   try {
@@ -681,15 +758,26 @@ function main() {
           ...(opts.plan ? JSON.parse(readFileSync(opts.plan, 'utf8')) : {}) }, opts };
         const out = typeof opts.palettePng === 'string' ? opts.palettePng
           : input.replace(/\.vox$/i, '') + '.palette.png';
-        writeFileSync(out, palettePng(parsed, ctx));
+        writeFileSync(out, slotMapPng({ dispPal: parsed.dispPal, used: parsed.used,
+          populated: parsed.used, kindAt: s => classify(s, ctx) }));
         console.log(`palette map -> ${out}  (bright = used, dim = unused, hatched = reserved 25-32; L/G/M = classified material)`);
       }
     } else if (cmd === 'convert') {
-      const { file, report } = convert(input, opts);
+      const { file, report, target, populated } = convert(input, opts);
       const out = opts.out || input.replace(/\.vox$/i, '') + '.ogar.vox';
       writeFileSync(out, file);
       console.log(`${basename(input)} -> ${out}`);
       console.log(JSON.stringify(report, null, 2));
+      // annotated slot map of the converted palette — always emitted so the
+      // result can be verified without a second command.
+      const mapOut = out.replace(/\.vox$/i, '') + '.palette.png';
+      writeFileSync(mapOut, targetSlotMapPng(target, new Set(report.slotsUsed), populated));
+      console.log(`slot map -> ${mapOut}  (bright = used, dimmed = populated, hatched = reserved 25-32)`);
+    } else if (cmd === 'palette') {
+      const parsed = parseForPalette(readFileSync(input));
+      const out = opts.out || input.replace(/\.vox$/i, '') + '.mvpal.png';
+      writeFileSync(out, paletteStripPng(parsed));
+      console.log(`${basename(input)} -> ${out}  (256x1, pixel i = colour index i+1 — import in MagicaVoxel's palette panel)`);
     } else {
       const out = opts.out || input.replace(/\.vox$/i, '') + '.png';
       writeFileSync(out, preview(input, opts));
