@@ -110,6 +110,49 @@ const OG_RESERVED = Array.from({ length: 8 }, (_, i) => {
   const v = 170 - i * 12;
   return [v, v, v];
 });
+const OG_EARTH = [
+  [240, 222, 196], [214, 186, 150], [186, 150, 110], [150, 112, 78],
+  [118, 84, 58], [88, 62, 44], [62, 44, 32], [40, 30, 24],
+];
+
+// engine hsl() helper — used to fill matte hue rows 65-255.
+function hsl(h, s, l) {
+  const a = s * Math.min(l, 1 - l);
+  const f = n => {
+    const k = (n + h * 12) % 12;
+    return Math.round(255 * (l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1))));
+  };
+  return [f(0), f(8), f(4)];
+}
+
+// OgarVerse defaultPalette(): the whole stock palette — material rows,
+// reserved ramp, neutral ramp 33-56, earth ramp 57-64, hue rows 65-255.
+function ogDefaultPalette() {
+  const palette = new Uint8Array(1024);
+  const set = (i, rgb) => {
+    if (i > 255) return;
+    palette.set(rgb, i * 4);
+    palette[i * 4 + 3] = 255;
+  };
+  for (let i = 0; i < 8; i++) {
+    set(1 + i, OG_LIGHTS[i]);
+    set(9 + i, OG_GLASS[i]);
+    set(17 + i, OG_METALS[i]);
+    set(25 + i, OG_RESERVED[i]);
+    set(57 + i, OG_EARTH[i]);
+  }
+  for (let i = 0; i < 24; i++) {
+    const v = Math.round(255 - (i * 245) / 23);
+    set(33 + i, [v, v, v]);
+  }
+  for (let row = 0; row < 24; row++)
+    for (let i = 0; i < 8; i++) {
+      const lightness = 0.86 - i * 0.095;
+      const saturation = i < 2 ? 0.6 : 0.72;
+      set(65 + row * 8 + i, hsl(row / 24, saturation, lightness));
+    }
+  return palette;
+}
 
 // MagicaVoxel MATL dicts matching the stock materials (engine
 // conventionMaterials()) — written for the populated rows in --fidelity+ so
@@ -135,6 +178,60 @@ function matlChunk(slot, dict) {
     dv.setInt32(at, vb.length, true); at += 4; content.set(vb, at); at += vb.length;
   }
   return { id: 'MATL', content };
+}
+
+// VOX header + MAIN chunk wrapping the given {id, content} chunks.
+// headerBytes: reuse an input file's 20-byte header when converting, so
+// the original format version is preserved.
+function assembleVox(chunks, headerBytes) {
+  const header = new Uint8Array(20);
+  if (headerBytes && headerBytes.length >= 20) {
+    header.set(headerBytes.subarray(0, 20));
+  } else {
+    header.set([...'VOX '].map(c => c.charCodeAt(0)), 0);
+    new DataView(header.buffer).setUint32(4, 150, true);
+    header.set([...'MAIN'].map(c => c.charCodeAt(0)), 8);
+  }
+  const parts = [header];
+  let childrenLen = 0;
+  for (const c of chunks) {
+    const buf = new Uint8Array(12 + c.content.length);
+    const dv = new DataView(buf.buffer);
+    buf.set([...c.id].map(ch => ch.charCodeAt(0)), 0);
+    dv.setUint32(4, c.content.length, true);
+    dv.setUint32(8, 0, true);
+    buf.set(c.content, 12);
+    parts.push(buf);
+    childrenLen += buf.length;
+  }
+  new DataView(header.buffer).setUint32(16, childrenLen, true);
+  const file = new Uint8Array(childrenLen + 20);
+  file.set(header, 0);
+  let at = 20;
+  for (const p of parts.slice(1)) { file.set(p, at); at += p.length; }
+  return file;
+}
+
+// A carrier .vox: the full OgarVerse default palette + stock MATL
+// materials, plus one marker voxel (delete it after loading). Open it in
+// MagicaVoxel and the palette and material settings both load — the
+// template to paste converted models into.
+function templateVox() {
+  const pal = ogDefaultPalette();
+  const u32 = n => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, n, true); return b; };
+  const size = new Uint8Array(12);
+  const sdv = new DataView(size.buffer);
+  sdv.setUint32(0, 1, true); sdv.setUint32(4, 1, true); sdv.setUint32(8, 1, true);
+  const rgba = new Uint8Array(1024);
+  rgba.set(pal.subarray(4, 1024));
+  const out = [
+    { id: 'PACK', content: u32(1) },
+    { id: 'SIZE', content: size },
+    { id: 'XYZI', content: new Uint8Array([1, 0, 0, 0, 0, 0, 0, 33]) },
+    { id: 'RGBA', content: rgba },
+  ];
+  for (let s = 1; s <= 24; s++) out.push(matlChunk(s, OG_MATLS[kindOfSlot(s)]));
+  return assembleVox(out);
 }
 
 // ---------- minimal .vox chunk scanner ------------------------------------
@@ -477,26 +574,7 @@ function convert(inputPath, opts) {
   }
 
   // reassemble: VOX header + MAIN with empty content
-  const header = new Uint8Array(20);
-  header.set(bytes.subarray(0, 20));
-  const parts = [header];
-  let childrenLen = 0;
-  for (const c of out) {
-    const buf = new Uint8Array(12 + c.content.length);
-    const dv = new DataView(buf.buffer);
-    buf.set([...c.id].map(ch => ch.charCodeAt(0)), 0);
-    dv.setUint32(4, c.content.length, true);
-    dv.setUint32(8, 0, true);
-    buf.set(c.content, 12);
-    parts.push(buf);
-    childrenLen += buf.length;
-  }
-  const main = new DataView(header.buffer);
-  main.setUint32(16, childrenLen, true);
-  const file = new Uint8Array(childrenLen + 20);
-  let at = 20;
-  file.set(header, 0);
-  for (const p of parts.slice(1)) { file.set(p, at); at += p.length; }
+  const file = assembleVox(out, bytes);
 
   const report = {
     models: parsed.xyzis.length,
@@ -781,12 +859,14 @@ function main() {
   // fidelity+ shares fidelity's conservative classification and ordering.
   if (opts.fidelityPlus) opts.fidelity = true;
   const input = positional[0];
-  if (!cmd || !input || !['inspect', 'convert', 'preview', 'palette'].includes(cmd)) {
+  if (!cmd || !['inspect', 'convert', 'preview', 'palette', 'template'].includes(cmd)
+      || (cmd !== 'template' && !input)) {
     console.error(`usage:
   node vox2ogar.mjs inspect  file.vox [--og|--fidelity|--fidelity+] [--plan plan.json] [--matte-only] [--auto-materials] [--palette-png [out.png]]
   node vox2ogar.mjs convert  file.vox [-o out.vox] [--og|--fidelity|--fidelity+] [--plan plan.json] [--matte-only] [--auto-materials] [--merge-matte N]
   node vox2ogar.mjs preview  file.vox [-o out.png] [--icon]
-  node vox2ogar.mjs palette  file.vox [-o out.png]   # 256x1 MagicaVoxel palette image`);
+  node vox2ogar.mjs palette  file.vox [-o out.png]   # 256x1 MagicaVoxel palette image
+  node vox2ogar.mjs template [-o out.vox]            # carrier .vox: OG palette + materials`);
     process.exit(1);
   }
   try {
@@ -823,6 +903,10 @@ function main() {
       const out = opts.out || input.replace(/\.vox$/i, '') + '.mvpal.png';
       writeFileSync(out, paletteStripPng(parsed));
       console.log(`${basename(input)} -> ${out}  (256x1, pixel i = colour index i+1 — import in MagicaVoxel's palette panel)`);
+    } else if (cmd === 'template') {
+      const out = opts.out || 'ogarverse-template.vox';
+      writeFileSync(out, templateVox());
+      console.log(`${out} — OG default palette + MATL materials on slots 1-24 (one marker voxel to delete); open in MagicaVoxel to load them`);
     } else {
       const out = opts.out || input.replace(/\.vox$/i, '') + '.png';
       writeFileSync(out, preview(input, opts));

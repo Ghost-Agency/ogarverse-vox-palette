@@ -118,6 +118,23 @@ palette panel to load the converted palette onto a template — the
 workflow for pasting a converted model into a structure template that
 already has the OgarVerse palette, without losing slot positions.
 
+Note that a palette image carries **colours only** — material settings
+(`_emit`, `_glass`, `_metal`, `_rough`, …) live in MATL chunks inside a
+.vox, and there is no standalone material file format. To move materials
+between documents you move a .vox that carries them:
+
+### template — a palette + materials carrier .vox
+
+```bash
+node vox2ogar.mjs template -o ogarverse-template.vox
+```
+
+Writes a tiny `.vox` containing the **full OgarVerse default palette**
+plus the stock MATL material definitions on slots 1–24 (and a single
+marker voxel to delete). Open it in MagicaVoxel and both the palette and
+the material settings load — the template to author or paste converted
+models into so emit/glass/metal preview correctly in MV too.
+
 ## The three modes: OG, Fidelity, Fidelity+
 
 **`--og`** (default) — strict classification. Near-grey colours bright
